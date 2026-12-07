@@ -1,6 +1,6 @@
 cask "archway" do
-  version "0.2.0"
-  sha256 "0720e0e376418c103b79347a18277d5644247e28aefa369a7a5b21deaf61d08a"
+  version "0.3.0"
+  sha256 "ac94330bcb03afb8b87c20ccdf3274a40dd341e3d24c5ebb511e934c86fcf5bb"
 
   url "https://github.com/mnilsson/archway/releases/download/v#{version}/Archway-#{version}-universal.dmg"
   name "Archway"
