@@ -190,13 +190,46 @@ private func waitBriefly(_ condition: () -> Bool) -> Bool {
     return condition()
 }
 
+/// A file's identity on disk, so a replaced file can be told apart from the one that was there before.
+struct FileIdentity: Equatable {
+    let device: dev_t
+    let inode: ino_t
+
+    init?(path: String) {
+        var info = stat()
+        guard stat(path, &info) == 0 else { return nil }
+        device = info.st_dev
+        inode = info.st_ino
+    }
+}
+
+/// Whether the file at `path` is no longer the one identified at launch, or is gone.
+func executableReplaced(path: String, since launched: FileIdentity?) -> Bool {
+    guard let launched else { return false }
+    return FileIdentity(path: path) != launched
+}
+
 final class HelperDelegate: NSObject, NSXPCListenerDelegate {
     let clientRequirement: String
     let commands = DispatchQueue(label: "se.mnilsson.archway.commands")
+    let isOutdated: @Sendable () -> Bool
+    let quit: @Sendable () -> Void
 
-    init(clientRequirement: String) { self.clientRequirement = clientRequirement }
+    init(clientRequirement: String, isOutdated: @escaping @Sendable () -> Bool = { false },
+         quit: @escaping @Sendable () -> Void = { exit(0) }) {
+        self.clientRequirement = clientRequirement
+        self.isOutdated = isOutdated
+        self.quit = quit
+    }
 
     func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
+        // An upgrade replaces the app bundle without restarting this daemon. The old process then
+        // fails the app's code-signing check on every reply. Quit once queued commands finish;
+        // launchd starts the new helper for the next request.
+        if isOutdated() {
+            commands.async(execute: quit)
+            return false
+        }
         guard let user = getpwuid(connection.effectiveUserIdentifier),
               connection.effectiveUserIdentifier != 0 else { return false }
         let home = URL(fileURLWithPath: String(cString: user.pointee.pw_dir), isDirectory: true)
@@ -212,7 +245,12 @@ final class HelperDelegate: NSObject, NSXPCListenerDelegate {
 struct ArchwayHelper {
     static func main() throws {
         guard geteuid() == 0 else { exit(1) }
-        let delegate = HelperDelegate(clientRequirement: try HelperService.peerRequirement(identifier: HelperService.appIdentifier))
+        // launchd starts the helper by a path relative to the app bundle, so ask for the absolute one.
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        let executable = proc_pidpath(getpid(), &buffer, UInt32(buffer.count)) > 0 ? String(cString: buffer) : ""
+        let launched = FileIdentity(path: executable)
+        let delegate = HelperDelegate(clientRequirement: try HelperService.peerRequirement(identifier: HelperService.appIdentifier),
+                                      isOutdated: { executableReplaced(path: executable, since: launched) })
         let listener = NSXPCListener(machServiceName: HelperService.name)
         listener.delegate = delegate
         listener.resume()

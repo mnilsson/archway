@@ -163,6 +163,51 @@ final class HelperTests: XCTestCase {
         XCTAssertEqual(result["/etc/outside.conf"], .unknown)
     }
 
+    func testOutdatedHelperRejectsClientsAndQuitsAfterQueuedCommands() async {
+        let order = OrderLog()
+        let quit = expectation(description: "Helper quits")
+        let delegate = HelperDelegate(clientRequirement: "anchor apple generic", isOutdated: { true }) {
+            order.append("quit")
+            quit.fulfill()
+        }
+        delegate.commands.async {
+            usleep(200_000)
+            order.append("command")
+        }
+        let listener = NSXPCListener.anonymous()
+        listener.delegate = delegate
+        listener.resume()
+        defer { listener.invalidate() }
+        let connection = NSXPCConnection(listenerEndpoint: listener.endpoint)
+        connection.remoteObjectInterface = NSXPCInterface(with: WireGuardHelperProtocol.self)
+        connection.resume()
+        defer { connection.invalidate() }
+        let rejected = expectation(description: "Outdated helper rejects the client")
+        let proxy = connection.remoteObjectProxyWithErrorHandler { _ in rejected.fulfill() } as! WireGuardHelperProtocol
+        proxy.statuses([]) { _ in XCTFail("Outdated helper answered") }
+        await fulfillment(of: [rejected, quit], timeout: 5)
+        XCTAssertEqual(order.entries, ["command", "quit"])
+        withExtendedLifetime(delegate) {}
+    }
+
+    func testReplacedExecutableIsDetected() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("ArchwayHelper").path
+        try "old".write(toFile: path, atomically: true, encoding: .utf8)
+        let launched = FileIdentity(path: path)
+
+        XCTAssertFalse(executableReplaced(path: path, since: launched))
+        try "new".write(toFile: path, atomically: true, encoding: .utf8)
+        XCTAssertTrue(executableReplaced(path: path, since: launched))
+        try FileManager.default.removeItem(atPath: path)
+        XCTAssertTrue(executableReplaced(path: path, since: launched))
+        // Without a reading at launch there is nothing to compare, so the helper keeps running.
+        try "new".write(toFile: path, atomically: true, encoding: .utf8)
+        XCTAssertFalse(executableReplaced(path: path, since: nil))
+    }
+
     func testXPCRejectsClientsWithWrongSignature() async {
         let delegate = HelperDelegate(clientRequirement: "identifier \"not.this.app\"")
         let listener = NSXPCListener.anonymous()
@@ -179,4 +224,11 @@ final class HelperTests: XCTestCase {
         await fulfillment(of: [rejected], timeout: 5)
         withExtendedLifetime(delegate) {}
     }
+}
+
+private final class OrderLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String] = []
+    var entries: [String] { lock.withLock { values } }
+    func append(_ entry: String) { lock.withLock { values.append(entry) } }
 }
