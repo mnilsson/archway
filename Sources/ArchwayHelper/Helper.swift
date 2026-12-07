@@ -203,10 +203,11 @@ struct FileIdentity: Equatable {
     }
 }
 
-/// Whether the file at `path` is no longer the one identified at launch, or is gone.
+/// Whether a different file now sits at `path` than the one identified at launch. A missing file
+/// doesn't count: midway through an upgrade launchd couldn't start a replacement yet.
 func executableReplaced(path: String, since launched: FileIdentity?) -> Bool {
-    guard let launched else { return false }
-    return FileIdentity(path: path) != launched
+    guard let launched, let current = FileIdentity(path: path) else { return false }
+    return current != launched
 }
 
 final class HelperDelegate: NSObject, NSXPCListenerDelegate {

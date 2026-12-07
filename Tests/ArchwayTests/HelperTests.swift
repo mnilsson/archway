@@ -199,12 +199,12 @@ final class HelperTests: XCTestCase {
         let launched = FileIdentity(path: path)
 
         XCTAssertFalse(executableReplaced(path: path, since: launched))
-        try "new".write(toFile: path, atomically: true, encoding: .utf8)
-        XCTAssertTrue(executableReplaced(path: path, since: launched))
+        // Midway through an upgrade the old file is gone and the new one isn't there yet.
         try FileManager.default.removeItem(atPath: path)
+        XCTAssertFalse(executableReplaced(path: path, since: launched))
+        try "new".write(toFile: path, atomically: true, encoding: .utf8)
         XCTAssertTrue(executableReplaced(path: path, since: launched))
         // Without a reading at launch there is nothing to compare, so the helper keeps running.
-        try "new".write(toFile: path, atomically: true, encoding: .utf8)
         XCTAssertFalse(executableReplaced(path: path, since: nil))
     }
 
