@@ -6,6 +6,17 @@ import WireGuardCore
 final class HelperClient {
     let service = SMAppService.daemon(plistName: HelperService.plistName)
     var isEnabled: Bool { service.status == .enabled }
+    private let connect: () throws -> NSXPCConnection
+
+    init(connect: @escaping () throws -> NSXPCConnection = HelperClient.privilegedConnection) {
+        self.connect = connect
+    }
+
+    nonisolated static func privilegedConnection() throws -> NSXPCConnection {
+        let connection = NSXPCConnection(machServiceName: HelperService.name, options: .privileged)
+        connection.setCodeSigningRequirement(try HelperService.peerRequirement(identifier: HelperService.name))
+        return connection
+    }
 
     func enable() throws {
         _ = try HelperService.peerRequirement(identifier: HelperService.name)
@@ -35,22 +46,23 @@ final class HelperClient {
     private func request<Value: Sendable>(
         _ send: (WireGuardHelperProtocol, @escaping @Sendable (Result<Value, Error>) -> Void) -> Void
     ) async throws -> Value {
-        let requirement = try HelperService.peerRequirement(identifier: HelperService.name)
+        let connection = try connect()
         return try await withCheckedThrowingContinuation { continuation in
-            let connection = NSXPCConnection(machServiceName: HelperService.name, options: .privileged)
-            connection.setCodeSigningRequirement(requirement)
             connection.remoteObjectInterface = NSXPCInterface(with: WireGuardHelperProtocol.self)
             let pending = HelperReply(continuation: continuation, connection: connection)
             let reply: @Sendable (Result<Value, Error>) -> Void = { result in
                 Task { @MainActor in pending.finish(result) }
             }
-            connection.invalidationHandler = {
+            // XPC runs these handlers on its own queue. Their Objective-C types aren't Sendable, so
+            // without @Sendable they would be main-actor closures, and Swift traps off the main thread.
+            connection.invalidationHandler = { @Sendable in
                 reply(.failure(NSError(domain: HelperService.name, code: 2, userInfo: [NSLocalizedDescriptionKey:
                     "The helper is unavailable. Enable it in System Settings → General → Login Items, then retry."])))
             }
             connection.interruptionHandler = connection.invalidationHandler
             connection.resume()
-            guard let proxy = connection.remoteObjectProxyWithErrorHandler({ reply(.failure($0)) }) as? WireGuardHelperProtocol else {
+            guard let proxy = connection.remoteObjectProxyWithErrorHandler({ @Sendable in reply(.failure($0)) })
+                    as? WireGuardHelperProtocol else {
                 pending.finish(.failure(NSError(domain: HelperService.name, code: 3)))
                 return
             }
