@@ -13,11 +13,18 @@ final class HelperClientTests: XCTestCase {
         listener.resume()
         defer { listener.invalidate() }
         let client = HelperClient { NSXPCConnection(listenerEndpoint: listener.endpoint) }
+        let failed = expectation(description: "Rejected request throws")
 
-        do {
-            _ = try await client.statuses(paths: [])
-            XCTFail("Rejected request returned a result")
-        } catch {}
+        Task {
+            do {
+                _ = try await client.statuses(paths: [])
+                XCTFail("Rejected request returned a result")
+            } catch {
+                failed.fulfill()
+            }
+        }
+        // A timeout, so a request that never resumes fails the test instead of stalling the suite.
+        await fulfillment(of: [failed], timeout: 5)
         withExtendedLifetime(delegate) {}
     }
 }
