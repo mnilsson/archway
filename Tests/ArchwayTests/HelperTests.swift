@@ -55,7 +55,7 @@ final class HelperTests: XCTestCase {
 
     func testStoppingRouteMonitorsTerminatesOnlyThatConfigurationsMonitor() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let configurations = directory.appendingPathComponent("Application Support")
+        let configurations = directory.appendingPathComponent("Application Support (old)")
         try FileManager.default.createDirectory(at: configurations, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         // Stands in for wg-quick's monitor: a TERM trap that restores DNS, a route listener, and
@@ -95,7 +95,8 @@ final class HelperTests: XCTestCase {
             XCTAssertTrue(eventually { FileManager.default.fileExists(atPath: configuration + ".started") })
         }
 
-        RouteMonitor(executable: executable, path: path).stop()
+        // The configuration's own path comes second, as for tunnels started before split DNS.
+        RouteMonitor(executable: executable, paths: [directory.appendingPathComponent("office.conf").path, path]).stop()
 
         XCTAssertTrue(eventually { !monitors[0].isRunning })
         usleep(1_000_000) // Lets a write that escaped the drain land.
